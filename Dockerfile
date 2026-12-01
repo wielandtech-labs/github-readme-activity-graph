@@ -23,6 +23,10 @@ COPY package.json package-lock.json ./
 # devDependencies in this fork (upstream lists them under dependencies).
 RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
 COPY --from=build /app/dist ./dist
+# npm is only needed to install dependencies. Its bundled brace-expansion and
+# undici carry High CVEs, and nothing runs npm/npx at runtime, so drop it.
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
+
 USER node
 EXPOSE 5100
 CMD ["node", "dist/main.js"]
