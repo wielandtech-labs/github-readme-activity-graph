@@ -28,7 +28,57 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Prod runs this image with a read-only root filesystem as UID 1000 with all
+  # capabilities dropped (w_homelab clusters/prod/apps/github-readme-stats).
+  # Run it the same way before anything is published, so an upstream sync that
+  # starts writing to disk fails here instead of in prod
+  # (wielandtech-labs/w_homelab#2222). The homelab-dind runners have no Docker
+  # daemon (buildx drives the remote buildkitd), so this job builds the image
+  # again from the same commit on a GitHub-hosted runner to run it.
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build image
+        run: docker build -t selfhost-smoke .
+
+      - name: Serve a card with a read-only root filesystem
+        shell: bash
+        run: |
+          set -euo pipefail
+          # No PAT here, so this covers startup and the error-card request
+          # path only, not a full card render. No tmpfs, as in prod.
+          docker run -d --name smoke --read-only --cap-drop ALL \
+            --security-opt no-new-privileges --user 1000:1000 \
+            -p 5100:5100 selfhost-smoke
+          fail() { echo "::error::$1"; docker logs smoke || true; exit 1; }
+          up=
+          for _ in $(seq 1 30); do
+            if curl -s --max-time 5 -o /dev/null "http://127.0.0.1:5100/"; then up=1; break; fi
+            [ "$(docker inspect -f '{{.State.Running}}' smoke)" = true ] || fail "Container exited before listening on 5100."
+            sleep 1
+          done
+          [ -n "$up" ] || fail "Nothing listening on 5100 after 30s."
+          out="$(curl -sS --max-time 20 -o "$RUNNER_TEMP/card.svg" -w '%{http_code} %{content_type}\n' \
+            'http://127.0.0.1:5100/graph?username=octocat')" || fail "Request to /graph?username=octocat failed."
+          read -r code type <<<"$out"
+          echo "HTTP $code, $type, $(wc -c < "$RUNNER_TEMP/card.svg") bytes"
+          [ "$code" = 200 ] || fail "Expected HTTP 200 from /graph?username=octocat, got $code."
+          case "$type" in image/svg+xml*) ;; *) fail "Expected image/svg+xml from /graph?username=octocat, got $type." ;; esac
+          [ "$(docker inspect -f '{{.State.Running}}' smoke)" = true ] || fail "Container exited after the request."
+          # An error raised while serving a card can end up in the card itself
+          # (an error card) rather than in the logs, so check both.
+          if { docker logs smoke 2>&1; cat "$RUNNER_TEMP/card.svg"; } | grep -Ei 'EROFS|EACCES|read-only file system|permission denied'; then
+            fail "The app tried to write to disk; prod runs it with readOnlyRootFilesystem."
+          fi
+          docker logs smoke
+
   build:
+    needs: smoke
     # Fork PRs never run on the self-hosted runners: they sit inside the cluster.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: homelab-dind
