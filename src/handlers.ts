@@ -26,6 +26,7 @@ export class Handlers {
 
             res.status(200).send(finalGraph);
         } catch (error) {
+            console.error('error: ', error);
             res.setHeader('Cache-Control', 'no-store, max-age=0');
             res.set('Content-Type', 'image/svg+xml');
             res.send(invalidUserSvg('Something unexpected happened 💥'));
@@ -47,6 +48,7 @@ export class Handlers {
                 res.send(invalidUserSvg(fetchCalendarData));
             }
         } catch (error) {
+            console.error('error: ', error);
             res.send(invalidUserSvg('Something unexpected happened 💥'));
         }
     }
